@@ -363,6 +363,7 @@
                 <section id="sec-inventario" class="tab-content hidden space-y-6">
                     <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b pb-4">
                         <h2 class="text-2xl font-bold text-gray-800">Compras e Inventario</h2>
+                        <button onclick="revisarFacturas()" class="bg-white border border-gray-300 text-gray-700 hover:bg-gray-50 py-2 px-4 rounded-xl font-bold shadow-sm text-sm"><i class="fa-solid fa-magnifying-glass mr-1"></i> Revisar facturas</button>
                         <button onclick="openModalCompra()" class="bg-green-600 hover:bg-green-700 text-white py-2 px-4 rounded-xl font-bold shadow-sm flex items-center justify-center gap-2 text-sm">
                             <i class="fa-solid fa-cart-plus text-base"></i> Registrar Nueva Compra / Inventario
                         </button>
@@ -437,7 +438,7 @@
                 <div id="modal-carga" class="fixed inset-0 bg-black/60 z-50 hidden flex items-center justify-center p-4">
                     <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6 space-y-4">
                         <div class="flex items-center justify-between">
-                            <h3 class="text-lg font-bold text-gray-800"><i class="fa-solid fa-gas-pump text-amber-500 mr-2"></i>Registrar carga</h3>
+                            <h3 class="text-lg font-bold text-gray-800"><i class="fa-solid fa-gas-pump text-amber-500 mr-2"></i><span id="comb-titulo">Registrar carga</span></h3>
                             <button onclick="closeModal('modal-carga')" class="text-gray-400 hover:text-gray-700"><i class="fa-solid fa-xmark text-xl"></i></button>
                         </div>
                         <div class="grid grid-cols-2 gap-3">
@@ -840,6 +841,13 @@ function createClientKey() {
     return window.crypto?.randomUUID?.() || `cliente_${Date.now()}_${Math.random().toString(36).slice(2)}`;
 }
 
+// Una venta, no la persona, es la unidad contable del CRM.
+// _ventaKey es un identificador interno estable para poder conservar la relación
+// de registros heredados aun si alguna vez hubo IDs de venta repetidos.
+function createVentaKey() { return `venta_${createClientKey()}`; }
+function normalizarIdVenta(value) { return String(value ?? '').trim(); }
+function llaveIdVenta(value) { return normalizarIdVenta(value).toLocaleLowerCase(); }
+
 function openLocalFolderDatabase() {
     return new Promise((resolve, reject) => {
         const request = indexedDB.open(LOCAL_FOLDER_DB, 1);
@@ -1113,6 +1121,8 @@ function normalizeAppData(rawData = emptyData()) {
     const legacyCalendar = raw.calendario && typeof raw.calendario === 'object' ? raw.calendario : {};
     const clientes = Array.isArray(raw.clientes) ? raw.clientes.map((cliente, index) => ({
         ...cliente,
+        idVenta: normalizarIdVenta(cliente?.idVenta),
+        _ventaKey: cliente?._ventaKey || createVentaKey(),
         _calendarKey: cliente?._calendarKey || `cliente_${cliente?.idVenta || index}_${createClientKey()}`
     })) : [];
     const calendario = {};
@@ -1224,9 +1234,15 @@ window.combCalc = function() {
     document.getElementById('comb-precio-txt').textContent = `$${precio.toFixed(2)}`;
     document.getElementById('comb-galones').textContent = precio > 0 ? (monto / precio).toFixed(2) : '0.00';
 };
-window.openModalCarga = function() {
-    document.getElementById('comb-fecha').value = formatLocalDate();
-    ['comb-monto', 'comb-odo', 'comb-nota'].forEach(id => { document.getElementById(id).value = ''; });
+let combEditId = null;
+window.openModalCarga = function(id) {
+    combEditId = id || null;
+    const c = id ? appData.combustible.find(x => x.id === id) : null;
+    document.getElementById('comb-fecha').value = c ? c.fecha : formatLocalDate();
+    document.getElementById('comb-monto').value = c ? c.monto : '';
+    document.getElementById('comb-odo').value = c && c.odometro ? c.odometro : '';
+    document.getElementById('comb-nota').value = c ? (c.nota || '') : '';
+    document.getElementById('comb-titulo').textContent = c ? 'Editar carga' : 'Registrar carga';
     combCalc();
     document.getElementById('modal-carga').classList.remove('hidden');
 };
@@ -1235,13 +1251,14 @@ window.guardarCargaCombustible = function() {
     const monto = toNumber(document.getElementById('comb-monto').value);
     if (!fecha || monto <= 0) { alert('Ingresa la fecha y el valor gastado.'); return; }
     const precio = precioVigente(fecha);
-    const carga = {
-        id: createClientKey(), fecha, tipo: 'extra', monto, precioGalon: precio,
-        galones: +(monto / precio).toFixed(2),
+    const datos = {
+        fecha, monto, precioGalon: precio, galones: +(monto / precio).toFixed(2),
         odometro: toNumber(document.getElementById('comb-odo').value) || null,
-        km: null, nota: document.getElementById('comb-nota').value.trim()
+        nota: document.getElementById('comb-nota').value.trim()
     };
-    appData.combustible.push(carga);
+    let carga = combEditId ? appData.combustible.find(c => c.id === combEditId) : null;
+    if (carga) Object.assign(carga, datos);
+    else { carga = { id: createClientKey(), tipo: 'extra', km: null, ...datos }; appData.combustible.push(carga); }
     sincronizarMovimiento('combustible', carga.id, { fecha, tipo: 'salida', monto, categoria: 'Combustible', descripcion: carga.nota || 'Carga de gasolina' });
     closeModal('modal-carga');
     saveData(); renderCombustible(); renderMovimientos();
@@ -1301,7 +1318,7 @@ function renderCombustible() {
                 </span>
             </summary>
             ${lista.length ? `<div class="overflow-x-auto"><table class="w-full text-left text-xs md:text-sm whitespace-nowrap"><thead><tr class="text-gray-500 uppercase text-[11px] bg-gray-50 border-b"><th class="p-3">Fecha</th><th class="p-3">Gastado</th><th class="p-3">$/gal</th><th class="p-3">Galones</th><th class="p-3">Odómetro</th><th class="p-3">Nota</th><th class="p-3"></th></tr></thead><tbody class="divide-y divide-gray-100">
-            ${lista.map(c => `<tr><td class="p-3">${esc(c.fecha)}</td><td class="p-3 font-bold">$${toNumber(c.monto).toFixed(2)}</td><td class="p-3">$${toNumber(c.precioGalon).toFixed(2)}</td><td class="p-3">${toNumber(c.galones).toFixed(2)}</td><td class="p-3">${c.odometro ? toNumber(c.odometro).toLocaleString('es-EC') : '-'}</td><td class="p-3 text-gray-500">${esc(c.nota)}</td><td class="p-3 text-center"><button onclick="eliminarCargaCombustible('${esc(c.id)}')" class="text-red-500 hover:text-red-800" title="Eliminar"><i class="fa-solid fa-trash"></i></button></td></tr>`).join('')}
+            ${lista.map(c => `<tr><td class="p-3">${esc(c.fecha)}</td><td class="p-3 font-bold">$${toNumber(c.monto).toFixed(2)}</td><td class="p-3">$${toNumber(c.precioGalon).toFixed(2)}</td><td class="p-3">${toNumber(c.galones).toFixed(2)}</td><td class="p-3">${c.odometro ? toNumber(c.odometro).toLocaleString('es-EC') : '-'}</td><td class="p-3 text-gray-500">${esc(c.nota)}</td><td class="p-3 text-center whitespace-nowrap"><button onclick="openModalCarga('${esc(c.id)}')" class="text-blue-500 hover:text-blue-800 mr-3" title="Editar"><i class="fa-solid fa-pen"></i></button><button onclick="eliminarCargaCombustible('${esc(c.id)}')" class="text-red-500 hover:text-red-800" title="Eliminar"><i class="fa-solid fa-trash"></i></button></td></tr>`).join('')}
             </tbody></table></div>` : '<p class="p-4 text-sm text-gray-400">Sin cargas esta semana.</p>'}
         </details>`;
     }).join('');
@@ -1343,14 +1360,18 @@ window.guardarMov = function() {
         if (!movCategorias().includes(categoria)) appData.movCategorias.push(categoria);
     }
     const datos = { fecha, tipo: document.getElementById('mov-tipo').value, monto, categoria, descripcion: document.getElementById('mov-desc').value.trim() };
-    if (movEditId) Object.assign(appData.movimientos.find(x => x.id === movEditId), datos);
-    else appData.movimientos.push({ id: createClientKey(), ...datos });
-    closeModal('modal-mov'); saveData(); renderMovimientos();
+    let mov;
+    if (movEditId) { mov = appData.movimientos.find(x => x.id === movEditId); Object.assign(mov, datos); }
+    else { mov = { id: createClientKey(), ...datos }; appData.movimientos.push(mov); }
+    if (!mov.origen || mov.origen === 'combustible') sincronizarCargaDesdeMovimiento(mov);
+    closeModal('modal-mov'); saveData(); renderMovimientos(); renderCombustible();
 };
 window.eliminarMov = function(id) {
     if (!confirm('¿Eliminar este movimiento?')) return;
+    const movBorrado = appData.movimientos.find(x => x.id === id);
+    if (movBorrado && movBorrado.origen === 'combustible') appData.combustible = appData.combustible.filter(c => c.id !== movBorrado.origenId);
     appData.movimientos = appData.movimientos.filter(x => x.id !== id);
-    saveData(); renderMovimientos();
+    saveData(); renderMovimientos(); renderCombustible();
 };
 window.toggleFiltroCategoria = function(cat) { movFiltro = (!cat || movFiltro === cat) ? null : cat; renderMovimientos(); };
 function renderMovimientos() {
@@ -1373,7 +1394,7 @@ function renderMovimientos() {
                 <span class="flex items-center gap-3 text-xs"><span class="text-emerald-400">Entradas: $${ent.toFixed(2)}</span><span class="text-rose-400">Salidas: $${sal.toFixed(2)}</span><span class="bg-white px-3 py-1 rounded-full ${bal < 0 ? 'text-rose-600' : 'text-indigo-700'}">Balance: $${bal.toFixed(2)}</span></span>
             </summary>
             <div class="overflow-x-auto"><table class="w-full text-left text-sm whitespace-nowrap"><thead><tr class="bg-slate-900 text-white text-xs uppercase"><th class="p-3 pl-4">Fecha</th><th class="p-3">Tipo</th><th class="p-3">Categoría</th><th class="p-3">Monto</th><th class="p-3">Descripción</th><th class="p-3 text-center">Acciones</th></tr></thead><tbody class="divide-y divide-gray-100">
-            ${rows.map(m => { const ent = m.tipo === 'entrada'; return `<tr class="hover:bg-gray-50"><td class="p-3 pl-4 text-gray-600">${esc(m.fecha)}</td><td class="p-3"><span class="px-3 py-1 rounded-full text-xs ${ent ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}">${ent ? 'Entrada' : 'Salida'}</span></td><td class="p-3"><button data-c="${esc(m.categoria)}" onclick="toggleFiltroCategoria(this.dataset.c)" title="Clic para ver solo esta categoría" class="text-indigo-600 font-semibold hover:underline">${esc(m.categoria)}</button></td><td class="p-3 font-semibold ${ent ? 'text-emerald-600' : 'text-rose-600'}">$${toNumber(m.monto).toFixed(2)}</td><td class="p-3 text-gray-600">${esc(m.descripcion) || '-'}${m.origen ? `<span class="ml-2 text-[10px] text-gray-400">· ${m.origen === 'cobro' ? 'desde Cobros' : 'desde Combustible'}</span>` : ''}</td><td class="p-3 text-center"><button onclick="openModalMov('${esc(m.id)}')" class="text-indigo-600 hover:text-indigo-800 mr-3" title="Editar"><i class="fa-solid fa-pen"></i></button><button onclick="eliminarMov('${esc(m.id)}')" class="text-rose-600 hover:text-rose-800" title="Eliminar"><i class="fa-solid fa-trash"></i></button></td></tr>`; }).join('')}
+            ${rows.map(m => { const ent = m.tipo === 'entrada'; return `<tr class="hover:bg-gray-50"><td class="p-3 pl-4 text-gray-600">${esc(m.fecha)}</td><td class="p-3"><span class="px-3 py-1 rounded-full text-xs ${ent ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}">${ent ? 'Entrada' : 'Salida'}</span></td><td class="p-3"><button data-c="${esc(m.categoria)}" onclick="toggleFiltroCategoria(this.dataset.c)" title="Clic para ver solo esta categoría" class="text-indigo-600 font-semibold hover:underline">${esc(m.categoria)}</button></td><td class="p-3 font-semibold ${ent ? 'text-emerald-600' : 'text-rose-600'}">$${toNumber(m.monto).toFixed(2)}</td><td class="p-3 text-gray-600">${esc(m.descripcion) || '-'}${m.origen ? `<span class="ml-2 text-[10px] text-gray-400">· ${({ cobro: 'desde Cobros', combustible: 'desde Combustible', compra: 'desde Inventario' })[m.origen] || ''}</span>` : ''}</td><td class="p-3 text-center"><button onclick="openModalMov('${esc(m.id)}')" class="text-indigo-600 hover:text-indigo-800 mr-3" title="Editar"><i class="fa-solid fa-pen"></i></button><button onclick="eliminarMov('${esc(m.id)}')" class="text-rose-600 hover:text-rose-800" title="Eliminar"><i class="fa-solid fa-trash"></i></button></td></tr>`; }).join('')}
             </tbody></table></div>
         </details>`;
     }).join('');
@@ -1405,7 +1426,7 @@ function importarHistorialAlmohadas() {
 // ==========================================
 // MIGRACIÓN: enlazar cobros existentes por ID de venta + respaldo previo + clientes repetidos
 // ==========================================
-const MIGRACION_COBROS_ID = 'cobros_idventa_v1';
+const MIGRACION_COBROS_ID = 'cobros_idventa_v2';
 function descargarRespaldoPrevio() {
     try {
         const blob = new Blob([JSON.stringify(appData, null, 2)], { type: 'application/json' });
@@ -1419,15 +1440,26 @@ function descargarRespaldoPrevio() {
 function migrarCobrosAIdVenta() {
     if (appData.importaciones && appData.importaciones[MIGRACION_COBROS_ID]) return false;
     appData.cobros.forEach(c => {
-        if (c.idVenta) return;
-        const cands = appData.clientes.filter(x => x.nombre === c.cliente);
-        if (!cands.length) return;
-        if (cands.length === 1) { c.idVenta = cands[0].idVenta || ''; return; }
-        // Cliente repetido: la venta más reciente que ya existía en la fecha del pago
-        const orden = [...cands].sort((a, b) => (a.fecha || '').localeCompare(b.fecha || ''));
-        const previas = orden.filter(x => (x.fecha || '') <= (c.fecha || ''));
-        c.idVenta = (previas.length ? previas[previas.length - 1] : orden[0]).idVenta || '';
-        c.idVentaInferido = true;
+        if (c.ventaKey && appData.clientes.some(x => x._ventaKey === c.ventaKey)) return;
+        const porId = c.idVenta
+            ? appData.clientes.filter(x => llaveIdVenta(x.idVenta) === llaveIdVenta(c.idVenta))
+            : [];
+        let objetivo = porId.length === 1 ? porId[0] : null;
+        if (!objetivo && !c.idVenta) {
+            const cands = appData.clientes.filter(x => x.nombre === c.cliente);
+            if (!cands.length) return;
+            if (cands.length === 1) objetivo = cands[0];
+            else {
+                // No es posible saber con certeza a cuál venta pertenece un cobro antiguo
+                // sin ID. Se conserva intacto para revisión, en vez de fusionarlo por nombre.
+                c.ventaPendienteRevision = true;
+                return;
+            }
+        }
+        if (objetivo) {
+            c.idVenta = objetivo.idVenta || '';
+            c.ventaKey = objetivo._ventaKey;
+        }
     });
     appData.clientes.forEach((_, i) => actualizarUltimoPagoVenta(i));
     appData.importaciones = { ...(appData.importaciones || {}), [MIGRACION_COBROS_ID]: true };
@@ -1437,15 +1469,20 @@ function migrarCobrosAIdVenta() {
 // (que los aplicaba al primer cliente con ese nombre). Solo cuenta si ese primer registro era la venta vieja.
 function ajustesRecompra() {
     const grupos = {};
-    appData.clientes.forEach((c, i) => { const k = String(c.nombre || '').trim().toLowerCase(); if (k) (grupos[k] = grupos[k] || []).push(i); });
+    appData.clientes.forEach((c, i) => {
+        const cedula = String(c.cedula || '').trim();
+        const nombre = String(c.nombre || '').trim().toLowerCase();
+        const k = cedula && cedula !== '-' ? `cedula:${cedula}` : (nombre ? `nombre:${nombre}` : '');
+        if (k) (grupos[k] = grupos[k] || []).push(i);
+    });
     return Object.values(grupos).filter(g => g.length > 1).map(g => {
         const ventas = g.map(i => ({ ...appData.clientes[i], _i: i }));
         const nueva = [...ventas].sort((a, b) => (a.fecha || '').localeCompare(b.fecha || '')).pop();
         const primeraDelArreglo = ventas[0];
-        const afectado = String(primeraDelArreglo.idVenta) !== String(nueva.idVenta);
-        const pagos = appData.cobros.filter(c => String(c.idVenta) === String(nueva.idVenta) && (c.fecha || '') >= (nueva.fecha || '') && (c.saldoAnterior === undefined || c.saldoAnterior === null) && !c.descontado);
+        const afectado = primeraDelArreglo._ventaKey !== nueva._ventaKey;
+        const pagos = appData.cobros.filter(c => cobroClienteIndex(c) === nueva._i && (c.fecha || '') >= (nueva.fecha || '') && (c.saldoAnterior === undefined || c.saldoAnterior === null) && !c.descontado);
         const monto = pagos.reduce((a, c) => a + toNumber(c.pago), 0);
-        const otrasInactivas = ventas.filter(v => String(v.idVenta) !== String(nueva.idVenta)).every(v => v.estado !== 'Activo');
+        const otrasInactivas = ventas.filter(v => v._ventaKey !== nueva._ventaKey).every(v => v.estado !== 'Activo');
         return { ventas, nueva, pagos, monto, sugerir: afectado && monto > 0 && otrasInactivas && nueva.estado === 'Activo' };
     });
 }
@@ -1459,13 +1496,13 @@ window.mostrarClientesRepetidos = function() {
             ${g.sugerir ? `<div class="mt-3 bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-900">
                 ${g.pagos.length} pago(s) por <b>$${g.monto.toFixed(2)}</b> desde la nueva venta se aplicaron a la venta anterior (ya en $0), por eso el saldo de la venta #${esc(g.nueva.idVenta)} pudo quedar de más.
                 Saldo actual $${toNumber(g.nueva.saldo).toFixed(2)} → con el descuento: <b>$${Math.max(0, toNumber(g.nueva.saldo) - g.monto).toFixed(2)}</b>.
-                <button onclick="descontarPagosRecompra('${esc(g.nueva.idVenta)}')" class="mt-2 block bg-amber-600 hover:bg-amber-700 text-white font-bold px-3 py-1.5 rounded-lg">Descontar $${g.monto.toFixed(2)}</button>
+                <button onclick="descontarPagosRecompra('${esc(g.nueva._ventaKey)}')" class="mt-2 block bg-amber-600 hover:bg-amber-700 text-white font-bold px-3 py-1.5 rounded-lg">Descontar $${g.monto.toFixed(2)}</button>
             </div>` : '<p class="mt-2 text-xs text-emerald-700">Sin ajustes pendientes.</p>'}
         </div>`).join('') : '<p class="text-gray-500">No hay clientes con más de una venta.</p>';
     document.getElementById('modal-repetidos').classList.remove('hidden');
 };
-window.descontarPagosRecompra = function(idVenta) {
-    const g = ajustesRecompra().find(x => String(x.nueva.idVenta) === String(idVenta));
+window.descontarPagosRecompra = function(ventaKey) {
+    const g = ajustesRecompra().find(x => String(x.nueva._ventaKey) === String(ventaKey));
     if (!g || !g.sugerir) return;
     const cli = appData.clientes[g.nueva._i];
     const nuevo = Math.max(0, +(toNumber(cli.saldo) - g.monto).toFixed(2));
@@ -1504,6 +1541,68 @@ function renombrarCategorias() {
     return cambio || antes !== JSON.stringify(appData.movCategorias);
 }
 
+const COMB_SYNC_ID = 'comb_sync_v2';
+const COMPRAS_SYNC_ID = 'compras_sync_v1';
+// Una salida de Combustible creada o editada en Entradas / Salidas se refleja en la pestaña Combustible
+function sincronizarCargaDesdeMovimiento(m) {
+    const esComb = m.categoria === 'Combustible' && m.tipo === 'salida';
+    const i = m.origen === 'combustible' ? appData.combustible.findIndex(c => c.id === m.origenId) : -1;
+    if (!esComb) {
+        if (i !== -1) appData.combustible.splice(i, 1);
+        if (m.origen === 'combustible') { delete m.origen; delete m.origenId; }
+        return;
+    }
+    const precio = precioVigente(m.fecha);
+    const datos = { fecha: m.fecha, monto: m.monto, precioGalon: precio, galones: +(m.monto / precio).toFixed(2), nota: m.descripcion === 'Carga de gasolina' ? '' : (m.descripcion || '') };
+    if (i !== -1) { Object.assign(appData.combustible[i], datos); return; }
+    const id = createClientKey();
+    appData.combustible.push({ id, tipo: 'extra', odometro: null, km: null, ...datos });
+    m.origen = 'combustible'; m.origenId = id;
+}
+function descCompra(c) { return `Compra inventario: ${c.nombre || 'sin nombre'}${toNumber(c.cantidad) > 1 ? ` (x${c.cantidad})` : ''}`; }
+function sincronizarCompra(c) {
+    if (!c.id) return;
+    sincronizarMovimiento('compra', c.id, toNumber(c.valor) > 0 ? { fecha: c.fecha, tipo: 'salida', monto: toNumber(c.valor), categoria: 'Comercial Ethan', descripcion: descCompra(c) } : null);
+}
+// Una sola vez: deja Combustible y Entradas / Salidas con los mismos registros
+function reconciliarCombustible() {
+    appData.importaciones = appData.importaciones || {};
+    if (appData.importaciones[COMB_SYNC_ID]) return null;
+    const histIds = new Set(HIST_ALMOHADAS.map(r => r[0]));
+    const informe = { creadas: 0, quitadas: 0, cargasNuevas: 0 };
+    appData.combustible = appData.combustible.filter(c => {
+        if (appData.movimientos.some(m => m.origen === 'combustible' && m.origenId === c.id)) return true;
+        if (String(c.id).startsWith('imp-')) { informe.quitadas++; return false; }   // su movimiento ya no existe
+        sincronizarMovimiento('combustible', c.id, { fecha: c.fecha, tipo: 'salida', monto: c.monto, categoria: 'Combustible', descripcion: c.nota || 'Carga de gasolina' });
+        informe.creadas++; return true;
+    });
+    appData.movimientos = appData.movimientos.filter(m => {
+        if (m.categoria === 'Combustible' && m.tipo === 'salida' && !m.origen && histIds.has(m.id)) { informe.quitadas++; return false; }   // su carga ya no existe
+        return true;
+    });
+    appData.movimientos.forEach(m => {
+        if (m.categoria === 'Combustible' && m.tipo === 'salida' && !m.origen) { sincronizarCargaDesdeMovimiento(m); informe.cargasNuevas++; }
+    });
+    appData.importaciones[COMB_SYNC_ID] = true;
+    return informe;
+}
+// Una sola vez: las compras de inventario ya registradas pasan a Entradas / Salidas como salidas de Comercial Ethan
+function sincronizarComprasExistentes() {
+    appData.importaciones = appData.importaciones || {};
+    if (appData.importaciones[COMPRAS_SYNC_ID]) return 0;
+    let n = 0;
+    appData.compras.forEach(c => {
+        if (!c.id) c.id = createClientKey();
+        const monto = toNumber(c.valor);
+        if (monto <= 0) return;
+        const dup = appData.movimientos.find(m => !m.origen && m.tipo === 'salida' && m.categoria === 'Comercial Ethan' && m.fecha === c.fecha && Math.abs(toNumber(m.monto) - monto) < 0.005);
+        if (dup) { dup.origen = 'compra'; dup.origenId = c.id; return; }   // ya estaba registrada a mano: se enlaza, no se duplica
+        sincronizarCompra(c); n++;
+    });
+    appData.importaciones[COMPRAS_SYNC_ID] = true;
+    return n + 1;
+}
+
 function seedData() {
     return {
         clientes: [
@@ -1540,13 +1639,18 @@ async function cargarDatosFirebase() {
         if (docSnap.exists()) {
             appData = normalizeAppData(docSnap.data());
             const marcas = appData.importaciones || {};
-            if (!marcas[IMPORT_ALMOHADAS_ID] || !marcas[MIGRACION_COBROS_ID]) descargarRespaldoPrevio();
+            if (!marcas[IMPORT_ALMOHADAS_ID] || !marcas[MIGRACION_COBROS_ID] || !marcas[COMB_SYNC_ID] || !marcas[COMPRAS_SYNC_ID]) descargarRespaldoPrevio();
             const huboImportacion = importarHistorialAlmohadas();
             const huboMigracion = migrarCobrosAIdVenta();
             const huboVinculo = vincularOrigenes();
             const huboRenombre = renombrarCategorias();
+            const informeComb = reconciliarCombustible();
+            const nCompras = sincronizarComprasExistentes();
             persistLocalData();
-            if (huboImportacion || huboMigracion || huboVinculo || huboRenombre) await saveData();
+            if (huboImportacion || huboMigracion || huboVinculo || huboRenombre || informeComb || nCompras > 0) await saveData();
+            if (informeComb && (informeComb.creadas || informeComb.quitadas || informeComb.cargasNuevas)) {
+                setTimeout(() => alert(`Combustible y Entradas / Salidas quedaron iguales.\nMovimientos creados para cargas sin registro: ${informeComb.creadas}\nRegistros quitados por no tener su pareja: ${informeComb.quitadas}\nCargas creadas desde salidas de Combustible: ${informeComb.cargasNuevas}`), 1500);
+            }
             if (huboMigracion && ajustesRecompra().some(g => g.sugerir)) setTimeout(() => window.mostrarClientesRepetidos(), 1200);
         } else {
             const localData = readLocalData();
@@ -1917,7 +2021,7 @@ window.toggleSidebar = function() {
         async function saveCliente(e) {
             e.preventDefault();
             const idx = document.getElementById('cli-index').value;
-            const idVenta = document.getElementById('cli-idventa').value.trim();
+            const idVenta = normalizarIdVenta(document.getElementById('cli-idventa').value);
             const archivosLocales = {
                 cedula_frontal: document.getElementById('cli-cedula-frontal').files[0],
                 cedula_posterior: document.getElementById('cli-cedula-posterior').files[0],
@@ -1925,21 +2029,18 @@ window.toggleSidebar = function() {
             };
             const tieneArchivosLocales = Object.values(archivosLocales).some(Boolean);
 
-            if (idx === '' && !idVenta) {
-                alert('Ingresa el ID de venta. Ese número se usará para crear la carpeta local del cliente.');
+            if (!idVenta) {
+                alert('Ingresa el ID de venta. Es el identificador único de esta venta.');
                 return;
             }
-
-            try {
-                // Cada cliente nuevo obtiene su carpeta aunque todavía no se adjunten imágenes.
-                if (idx === '' || tieneArchivosLocales) {
-                    await guardarDocumentosCliente(idVenta, archivosLocales);
-                }
-            } catch (error) {
-                if (error.name !== 'AbortError') {
-                    console.error('No se pudo guardar el documento local del cliente.', error);
-                    alert(error.message || 'No se pudieron guardar los documentos locales del cliente.');
-                }
+            const editIndex = idx === '' ? -1 : Number(idx);
+            const idRepetido = appData.clientes.some((cliente, i) => i !== editIndex && llaveIdVenta(cliente.idVenta) === llaveIdVenta(idVenta));
+            if (idRepetido) {
+                alert(`Ya existe la venta #${idVenta}. Cada venta debe tener un ID de venta único; la misma persona sí puede registrarse en varias ventas.`);
+                return;
+            }
+            if (idx !== '' && normalizarIdVenta(appData.clientes[idx]?.idVenta) !== idVenta) {
+                alert('El ID de venta identifica esta operación y no se puede cambiar al editarla. Crea una nueva venta si corresponde.');
                 return;
             }
 
@@ -1975,6 +2076,7 @@ window.toggleSidebar = function() {
                 // Se conserva la referencia antigua solo para no perder documentos ya existentes.
                 // Los documentos nuevos no se envían a Firebase ni se guardan en Firestore.
                 foto: idx !== '' ? (appData.clientes[idx].foto || null) : null,
+                _ventaKey: idx !== '' ? appData.clientes[idx]._ventaKey : createVentaKey(),
                 _calendarKey: idx !== '' ? appData.clientes[idx]._calendarKey : createClientKey()
             };
 
@@ -1984,12 +2086,27 @@ window.toggleSidebar = function() {
                 appData.clientes[idx] = clienteData;
             }
 
+            // Los documentos son opcionales. Antes el CRM abortaba el alta si el navegador
+            // no permitía abrir Documentos, aun cuando no se adjuntaba nada.
+            let avisoDocumentos = '';
+            if (tieneArchivosLocales) {
+                try {
+                    await guardarDocumentosCliente(idVenta, archivosLocales);
+                } catch (error) {
+                    console.error('No se pudo guardar el documento local del cliente.', error);
+                    avisoDocumentos = error.name === 'AbortError'
+                        ? ' El cliente se guardó, pero se canceló la selección de carpeta y no se adjuntaron documentos.'
+                        : ` El cliente se guardó, pero no se pudieron adjuntar los documentos: ${error.message || 'error de carpeta local.'}`;
+                }
+            }
+
             saveData();
             closeModal('modal-cliente');
             renderClientes();
             renderClientesActivos();
             renderCobros(); 
             renderCalendario();
+            if (avisoDocumentos) alert(avisoDocumentos.trim());
         }
 
         function renderClientes() {
@@ -2229,7 +2346,7 @@ function renderClientesActivos() {
             const cliente = appData.clientes[index];
             if (!cliente) return;
             const payments = appData.cobros
-                .filter(cobro => cobro.cliente === cliente.nombre)
+                .filter(cobro => cobroClienteIndex(cobro) === index)
                 .sort((a, b) => new Date(b.fecha || '1970-01-01') - new Date(a.fecha || '1970-01-01'));
             const body = document.getElementById('tbody-historial-pagos');
             document.getElementById('historial-cliente-nombre').innerText = cliente.nombre || 'Cliente';
@@ -2459,19 +2576,26 @@ listaCalendario.sort((a, b) => {
         // ==========================================
         // 5. COBROS
         // ==========================================
-        // ---- Cobros enlazados por ID de venta ----
+        // ---- Cobros enlazados por venta (nunca por nombre o cédula) ----
         let cobroSaldoManual = false;
-        function valorDeCliente(i) { const c = appData.clientes[i]; return c && c.idVenta ? String(c.idVenta) : `idx:${i}`; }
+        function valorDeCliente(i) { const c = appData.clientes[i]; return c?._ventaKey || `idx:${i}`; }
         function clienteIndexDeValor(v) {
             if (!v) return -1;
             if (String(v).startsWith('idx:')) return Number(String(v).slice(4));
-            return appData.clientes.findIndex(c => String(c.idVenta) === String(v));
+            return appData.clientes.findIndex(c => String(c._ventaKey) === String(v));
         }
         function cobroClienteIndex(cobro) {
-            if (cobro && cobro.idVenta) {
-                const i = appData.clientes.findIndex(c => String(c.idVenta) === String(cobro.idVenta));
+            if (!cobro) return -1;
+            if (cobro.ventaKey) {
+                const i = appData.clientes.findIndex(c => String(c._ventaKey) === String(cobro.ventaKey));
                 if (i !== -1) return i;
             }
+            if (cobro.idVenta) {
+                const coincidencias = appData.clientes.map((c, i) => llaveIdVenta(c.idVenta) === llaveIdVenta(cobro.idVenta) ? i : -1).filter(i => i !== -1);
+                if (coincidencias.length === 1) return coincidencias[0];
+            }
+            // Compatibilidad con cobros muy antiguos sin ID: solo se enlazan si el nombre
+            // tiene una única venta. Si hay varias, se dejan sin tocar para no fusionarlas.
             const m = appData.clientes.map((c, i) => c.nombre === cobro.cliente ? i : -1).filter(i => i !== -1);
             return m.length === 1 ? m[0] : -1;
         }
@@ -2599,7 +2723,7 @@ listaCalendario.sort((a, b) => {
             cli.estado = saldoNuevo > 0 ? 'Activo' : 'Inactivo';
 
             const registro = {
-                fecha: fechaCobro, cliente: cli.nombre, idVenta: cli.idVenta || '', pago: nuevoPago,
+                fecha: fechaCobro, cliente: cli.nombre, idVenta: cli.idVenta || '', ventaKey: cli._ventaKey, pago: nuevoPago,
                 saldoAnterior: +base.toFixed(2), saldo: saldoNuevo, saldoManual: cobroSaldoManual,
                 recibo: document.getElementById('cob-recibo').value
             };
@@ -2788,7 +2912,8 @@ listaCalendario.sort((a, b) => {
                 // Mantiene las URL antiguas únicamente para conservar documentos previos.
                 // Los comprobantes nuevos se guardan en el equipo, no en Firebase.
                 factura: compraAnterior?.factura || null,
-                documentoLocalId
+                documentoLocalId: (fileInput.files.length > 0 || compraAnterior?.documentoLocalId) ? documentoLocalId : null,
+                id: compraAnterior?.id || createClientKey()
             };
 
             if (idx === '') {
@@ -2796,10 +2921,12 @@ listaCalendario.sort((a, b) => {
             } else {
                 appData.compras[idx] = compraData;
             }
+            sincronizarCompra(compraData);
 
             saveData();
             closeModal('modal-compra');
             renderCompras();
+            renderMovimientos();
         }
 
         function renderCompras() {
@@ -2844,9 +2971,12 @@ listaCalendario.sort((a, b) => {
 
         function deleteCompra(i) {
             if (confirm('¿Eliminar compra de inventario?')) {
+                const borrada = appData.compras[i];
+                if (borrada && borrada.id) sincronizarMovimiento('compra', borrada.id, null);
                 appData.compras.splice(i, 1);
                 saveData();
                 renderCompras();
+                renderMovimientos();
             }
         }
 
@@ -2878,33 +3008,51 @@ listaCalendario.sort((a, b) => {
             }
         }
 
+        function mostrarVisorFactura(url, nombre) {
+            document.getElementById('visor-factura-img').src = url;
+            document.getElementById('visor-factura-descargar').href = url;
+            document.getElementById('visor-factura-descargar').download = nombre;
+            document.getElementById('modal-ver-factura').classList.remove('hidden');
+        }
         async function verFactura(index) {
             const compra = appData.compras[index];
             if (!compra) return;
+            let motivo = '';
             try {
-                const localDocument = await findComprobanteCompraLocal(compra.documentoLocalId, true);
-                if (localDocument) {
-                    if (activeObjectUrl) URL.revokeObjectURL(activeObjectUrl);
-                    activeObjectUrl = URL.createObjectURL(localDocument.file);
-                    document.getElementById('visor-factura-img').src = activeObjectUrl;
-                    document.getElementById('visor-factura-descargar').href = activeObjectUrl;
-                    document.getElementById('visor-factura-descargar').download = localDocument.name;
-                    document.getElementById('modal-ver-factura').classList.remove('hidden');
-                    return;
+                const dir = compra.documentoLocalId ? await getCompraDocumentDirectory({ requestPermission: true, create: false, mode: 'read' }) : null;
+                if (dir) {
+                    const doc = await findLocalImage(dir, `compra_${compra.documentoLocalId}`);
+                    if (doc) {
+                        if (activeObjectUrl) URL.revokeObjectURL(activeObjectUrl);
+                        activeObjectUrl = URL.createObjectURL(doc.file);
+                        mostrarVisorFactura(activeObjectUrl, doc.name);
+                        return;
+                    }
+                    motivo = 'La carpeta "Comercial Ethan Facturas" está, pero no contiene la imagen de esta compra. Puede haberse subido desde otro equipo o navegador. Súbela de nuevo con el ícono de la flecha en Acciones.';
+                } else if (compra.documentoLocalId) {
+                    motivo = 'No pude abrir la carpeta de facturas. Cuando el navegador lo pida, elige la carpeta "Documentos" (la que contiene "Comercial Ethan Facturas") y permite el acceso.';
                 }
             } catch (error) {
-                if (error.name !== 'AbortError') console.warn('No se pudo leer el comprobante local.', error);
-                if (error.name === 'AbortError') return;
+                console.warn('No se pudo leer el comprobante local.', error);
+                motivo = error.name === 'AbortError' ? 'No elegiste ninguna carpeta. Vuelve a pulsar Ver Doc y elige la carpeta "Documentos".' : (error.message || 'No se pudo leer la carpeta de facturas.');
             }
-            if (compra.factura) {
-                document.getElementById('visor-factura-img').src = compra.factura;
-                document.getElementById('visor-factura-descargar').href = compra.factura;
-                document.getElementById('visor-factura-descargar').download = 'Factura_Comercial_Ethan.jpg';
-                document.getElementById('modal-ver-factura').classList.remove('hidden');
-            } else {
-                alert('No se encontró un comprobante local para esta compra en este equipo.');
-            }
+            if (compra.factura) { mostrarVisorFactura(compra.factura, 'Factura_Comercial_Ethan.jpg'); return; }
+            alert(motivo || 'Esta compra no tiene comprobante. Súbelo con el ícono de la flecha en Acciones.');
         }
+        window.revisarFacturas = async function() {
+            try {
+                const dir = await getCompraDocumentDirectory({ requestPermission: true, create: false, mode: 'read' });
+                if (!dir) { alert('No pude abrir la carpeta "Comercial Ethan Facturas". Elige la carpeta "Documentos" (la que la contiene) y permite el acceso.'); return; }
+                const nombres = [];
+                for await (const [name, entry] of dir.entries()) if (entry.kind === 'file') nombres.push(name);
+                const conDoc = appData.compras.filter(c => c.documentoLocalId);
+                const faltan = conDoc.filter(c => !nombres.some(n => n.startsWith(`compra_${c.documentoLocalId}.`)));
+                const sinDoc = appData.compras.filter(c => !c.documentoLocalId && !c.factura).length;
+                alert(`Imágenes en la carpeta: ${nombres.length}\nCompras con comprobante registrado: ${conDoc.length}\nSin imagen en esta carpeta: ${faltan.length}${faltan.length ? '\n' + faltan.slice(0, 12).map(c => `• ${c.fecha} ${c.nombre}`).join('\n') : ''}\nCompras sin comprobante: ${sinDoc}`);
+            } catch (error) {
+                if (error.name !== 'AbortError') alert(error.message || 'No se pudo revisar la carpeta de facturas.');
+            }
+        };
 
         // EXPOSICIÓN DE FUNCIONES A WINDOW PARA EVENTOS ONCLICK EN EL HTML
         window.renderClientes = renderClientes;            
